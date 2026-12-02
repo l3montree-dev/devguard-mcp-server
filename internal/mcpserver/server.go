@@ -14,8 +14,15 @@ import (
 	"github.com/l3montree-dev/devguard-mcp-server/internal/tool/vuln"
 )
 
+// Options configures a DevGuard MCP server instance.
+type Options struct {
+	PAT        string
+	APIBaseURL string
+}
+
 // New builds a fully registered DevGuard MCP server for the given API client.
-func New(client api.Client, logger *slog.Logger) *mcp.Server {
+// Scanner tools use opts.PAT / opts.APIBaseURL when tool args omit token/apiUrl.
+func New(client api.Client, opts Options, logger *slog.Logger) *mcp.Server {
 	_ = logger
 
 	reg := registry.New()
@@ -23,7 +30,10 @@ func New(client api.Client, logger *slog.Logger) *mcp.Server {
 	project.Register(reg, client)
 	asset.Register(reg, client)
 	vuln.Register(reg, client)
-	scanner.Register(reg, client)
+	scanner.Register(reg, scanner.Defaults{
+		PAT:        opts.PAT,
+		APIBaseURL: opts.APIBaseURL,
+	})
 
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "devguard-mcp-server",

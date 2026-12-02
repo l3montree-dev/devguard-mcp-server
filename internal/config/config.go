@@ -37,7 +37,7 @@ func Load() (*Config, error) {
 
 	httpAddr := strings.TrimSpace(os.Getenv("MCP_HTTP_ADDR"))
 	if httpAddr == "" {
-		httpAddr = ":8080"
+		httpAddr = "127.0.0.1:8080"
 	}
 
 	return &Config{
@@ -58,7 +58,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("DEVGUARD_PAT environment variable is required for stdio transport")
 	}
 	if c.HTTPAddr == "" {
-		c.HTTPAddr = ":8080"
+		c.HTTPAddr = "127.0.0.1:8080"
 	}
 	return nil
 }

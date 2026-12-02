@@ -70,11 +70,13 @@ go build -o devguard-mcp ./cmd/mcp-server
 | `DEVGUARD_PAT` | Stdio: yes · HTTP: optional* | — | DevGuard Personal Access Token |
 | `DEVGUARD_API_URL` | No | `https://api.devguard.org/api/v1` | Custom API URL (for self-hosted instances) |
 | `MCP_TRANSPORT` | No | `stdio` | Transport: `stdio` or `http` (streamable HTTP) |
-| `MCP_HTTP_ADDR` | No | `:8080` | Listen address when `MCP_TRANSPORT=http` |
+| `MCP_HTTP_ADDR` | No | `127.0.0.1:8080` | Listen address when `MCP_TRANSPORT=http` (loopback by default) |
 
-\* In HTTP mode the PAT may come from the client on each request via
-`Authorization: Bearer <token>` or `X-Devguard-Pat`. `DEVGUARD_PAT` is used as a
-fallback when those headers are absent.
+\* In HTTP mode prefer `Authorization: Bearer <token>` or `X-Devguard-Pat` on
+each request. `DEVGUARD_PAT` is only accepted as a fallback when the server
+listens on a loopback address. Binding `:8080` / `0.0.0.0` requires a per-request
+header. HTTP mode is **stateless** (no resumable sessions) so each request uses
+that request’s PAT.
 
 You can set these as environment variables or in a `.env` file in the working directory.
 Flags `--transport` and `--addr` override the env vars.
@@ -82,16 +84,16 @@ Flags `--transport` and `--addr` override the env vars.
 ### HTTP streaming mode
 
 ```bash
-MCP_TRANSPORT=http MCP_HTTP_ADDR=:8080 ./devguard-mcp
+MCP_TRANSPORT=http ./devguard-mcp
 # or
-./devguard-mcp --transport http --addr :8080
+./devguard-mcp --transport http --addr 127.0.0.1:8080
 ```
 
-- MCP endpoint: `POST/GET/DELETE http://localhost:8080/mcp` (streamable HTTP)
-- Health: `GET http://localhost:8080/healthz`
+- MCP endpoint: `POST http://127.0.0.1:8080/mcp` (streamable HTTP, stateless)
+- Health: `GET http://127.0.0.1:8080/healthz`
 - Auth (per request, preferred): `Authorization: Bearer <DEVGUARD_PAT>`
 - Auth (alternate header): `X-Devguard-Pat: <DEVGUARD_PAT>`
-- Auth (fallback): process env `DEVGUARD_PAT`
+- Auth (loopback-only fallback): process env `DEVGUARD_PAT`
 
 Example Cursor / client URL config (shape varies by client):
 
