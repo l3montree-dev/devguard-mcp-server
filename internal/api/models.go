@@ -29,8 +29,10 @@ type AssetVersionResponse struct {
 }
 
 type PagedResponse[T any] struct {
-	Data  []T   `json:"data"`
-	Total int64 `json:"total"`
+	Data     []T   `json:"data"`
+	Total    int64 `json:"total"`
+	Page     int   `json:"page"`
+	PageSize int   `json:"pageSize"`
 }
 
 type CVEResponse struct {
