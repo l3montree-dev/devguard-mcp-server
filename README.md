@@ -65,14 +65,50 @@ go build -o devguard-mcp ./cmd/mcp-server
 
 ## Configuration
 
-The server requires a DevGuard Personal Access Token:
-
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `DEVGUARD_PAT` | Yes | — | Your DevGuard Personal Access Token |
+| `DEVGUARD_PAT` | Stdio: yes · HTTP: optional* | — | DevGuard Personal Access Token |
 | `DEVGUARD_API_URL` | No | `https://api.devguard.org/api/v1` | Custom API URL (for self-hosted instances) |
+| `MCP_TRANSPORT` | No | `stdio` | Transport: `stdio` or `http` (streamable HTTP) |
+| `MCP_HTTP_ADDR` | No | `127.0.0.1:8080` | Listen address when `MCP_TRANSPORT=http` (loopback by default) |
+
+\* In HTTP mode prefer `Authorization: Bearer <token>` or `X-Devguard-Pat` on
+each request. `DEVGUARD_PAT` is only accepted as a fallback when the server
+listens on a loopback address. Binding `:8080` / `0.0.0.0` requires a per-request
+header. HTTP mode is **stateless** (no resumable sessions) so each request uses
+that request’s PAT.
 
 You can set these as environment variables or in a `.env` file in the working directory.
+Flags `--transport` and `--addr` override the env vars.
+
+### HTTP streaming mode
+
+```bash
+MCP_TRANSPORT=http ./devguard-mcp
+# or
+./devguard-mcp --transport http --addr 127.0.0.1:8080
+```
+
+- MCP endpoint: `POST http://127.0.0.1:8080/mcp` (streamable HTTP, stateless)
+- Health: `GET http://127.0.0.1:8080/healthz`
+- Auth (per request, preferred): `Authorization: Bearer <DEVGUARD_PAT>`
+- Auth (alternate header): `X-Devguard-Pat: <DEVGUARD_PAT>`
+- Auth (loopback-only fallback): process env `DEVGUARD_PAT`
+
+Example Cursor / client URL config (shape varies by client):
+
+```json
+{
+  "mcpServers": {
+    "devguard": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer your-pat-here"
+      }
+    }
+  }
+}
+```
 
 ## Setup
 

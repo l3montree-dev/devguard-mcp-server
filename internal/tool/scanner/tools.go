@@ -11,20 +11,21 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/l3montree-dev/devguard-mcp-server/internal/api"
-	"github.com/l3montree-dev/devguard-mcp-server/internal/config"
 	"github.com/l3montree-dev/devguard-mcp-server/internal/tool/helpers"
 	"github.com/l3montree-dev/devguard-mcp-server/internal/tool/registry"
 )
 
-var configPAT string
-var configAPIURL string
+// Defaults are per-server credential/API settings used when tool args omit token/apiUrl.
+type Defaults struct {
+	PAT        string
+	APIBaseURL string
+}
 
 func commonProps() string {
 	return `
 		"assetName":  {"type":"string","description":"Asset name in DevGuard: organizationSlug/projectSlug/assetSlug"},
-		"token":      {"type":"string","description":"DevGuard personal access token (falls back to DEVGUARD_PAT env var)"},
-		"apiUrl":     {"type":"string","description":"DevGuard API URL (falls back to DEVGUARD_API_URL env var)"},
+		"token":      {"type":"string","description":"DevGuard personal access token (falls back to the MCP session PAT)"},
+		"apiUrl":     {"type":"string","description":"DevGuard API URL (falls back to DEVGUARD_API_URL / server config)"},
 		"ref":        {"type":"string","description":"Git reference (branch, tag, or commit hash)"},
 		"defaultRef": {"type":"string","description":"Default git reference"},
 		"isTag":      {"type":"boolean","description":"Whether the current ref is a tag"},
@@ -43,12 +44,8 @@ const (
 		"keepOriginalSbomRootComponent": {"type":"boolean","description":"Also scan the root component itself for vulnerabilities"}`
 )
 
-func Register(r *registry.Registry, _ api.Client) {
-	cfg, err := config.Load()
-	if err == nil {
-		configPAT = cfg.PAT
-		configAPIURL = strings.TrimSuffix(cfg.APIBaseURL, "/api/v1")
-	}
+func Register(r *registry.Registry, defaults Defaults) {
+	apiURL := strings.TrimSuffix(defaults.APIBaseURL, "/api/v1")
 
 	r.Add(&mcp.Tool{
 		Name:        "ensure_scanner_installed",
@@ -60,49 +57,57 @@ func Register(r *registry.Registry, _ api.Client) {
 		Name:        "run_sca",
 		Description: "Run Software Composition Analysis (dependency vulnerability scan) on a project directory or container image.\n\nAfter the scan completes successfully, ask the user whether they want to call get_vuln_details for each discovered vulnerability to get full details and apply assessment logic.",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,%s,"path":{"type":"string","description":"Path to project directory or tar file"}},"required":["assetName","path"]}`, commonProps(), sbomProps)),
-	}, runSCA)
+	}, withDefaults(defaults, apiURL, runSCA))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_container_scanning",
 		Description: "Run vulnerability scan on an OCI container image.\n\nAfter the scan completes successfully, ask the user whether they want to call get_vuln_details for each discovered vulnerability to get full details and apply assessment logic.",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,%s,"image":{"type":"string","description":"OCI image reference, e.g. ghcr.io/org/image:tag"},"path":{"type":"string","description":"Path to a tar file or directory"},"ignoreUpstreamAttestations":{"type":"boolean","description":"Ignore attestations from the scanned image"}},"required":["assetName","path"]}`, commonProps(), sbomProps)),
-	}, runContainerScanning)
+	}, withDefaults(defaults, apiURL, runContainerScanning))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_sast",
 		Description: "Run Static Application Security Testing (SAST) on a project directory",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,"path":{"type":"string","description":"Path to project directory (default: .)"}},"required":["assetName"]}`, commonProps())),
-	}, runSAST)
+	}, withDefaults(defaults, apiURL, runSAST))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_secret_scanning",
 		Description: "Scan a project directory for leaked secrets and credentials",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,"path":{"type":"string","description":"Path to project directory (default: .)"}},"required":["assetName"]}`, commonProps())),
-	}, runSecretScanning)
+	}, withDefaults(defaults, apiURL, runSecretScanning))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_iac",
 		Description: "Run Infrastructure-as-Code (IaC) security scan on a project directory",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,"path":{"type":"string","description":"Path to project directory (default: .)"}},"required":["assetName"]}`, commonProps())),
-	}, runIAC)
+	}, withDefaults(defaults, apiURL, runIAC))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_sbom",
 		Description: "Upload a CycloneDX or SPDX SBOM to DevGuard and check it for vulnerabilities",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,%s,"sbomFile":{"type":"string","description":"Path to SBOM JSON file (or '-' for stdin)"}},"required":["assetName","sbomFile"]}`, commonProps(), sbomProps)),
-	}, runSBOM)
+	}, withDefaults(defaults, apiURL, runSBOM))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_sarif",
 		Description: "Upload a SARIF report to DevGuard",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,"sarifFile":{"type":"string","description":"Path to SARIF JSON file"},"scannerID":{"type":"string","description":"Scanner identifier URI"}},"required":["assetName","sarifFile"]}`, commonProps())),
-	}, runSARIF)
+	}, withDefaults(defaults, apiURL, runSARIF))
 
 	r.Add(&mcp.Tool{
 		Name:        "run_vex",
 		Description: "Upload a VEX (Vulnerability Exploitability eXchange) document to DevGuard",
 		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{%s,%s,"vexFile":{"type":"string","description":"Path to VEX file"}},"required":["assetName","vexFile"]}`, commonProps(), sbomProps)),
-	}, runVEX)
+	}, withDefaults(defaults, apiURL, runVEX))
+}
+
+type scanHandler func(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error)
+
+func withDefaults(defaults Defaults, apiURL string, h scanHandler) registry.Handler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return h(ctx, req, defaults, apiURL)
+	}
 }
 
 func runScanner(ctx context.Context, subcommand string, flags map[string]string, positionalArgs ...string) *mcp.CallToolResult {
@@ -126,18 +131,18 @@ func runScanner(ctx context.Context, subcommand string, flags map[string]string,
 	return helpers.Text(out.String())
 }
 
-func extractCommonFlags(m map[string]any) map[string]string {
+func extractCommonFlags(m map[string]any, defaults Defaults, apiURL string) map[string]string {
 	flags := map[string]string{}
 	for _, k := range []string{"assetName", "token", "apiUrl", "ref", "defaultRef", "webUI", "outputPath", "artifactName"} {
 		if v, ok := m[k].(string); ok && v != "" {
 			flags[k] = v
 		}
 	}
-	if flags["token"] == "" && configPAT != "" {
-		flags["token"] = configPAT
+	if flags["token"] == "" && defaults.PAT != "" {
+		flags["token"] = defaults.PAT
 	}
-	if flags["apiUrl"] == "" && configAPIURL != "" {
-		flags["apiUrl"] = configAPIURL
+	if flags["apiUrl"] == "" && apiURL != "" {
+		flags["apiUrl"] = apiURL
 	}
 	if v, ok := m["isTag"].(bool); ok && v {
 		flags["isTag"] = "true"
@@ -181,12 +186,12 @@ func ensureScannerInstalled(_ context.Context, _ *mcp.CallToolRequest) (*mcp.Cal
 	return helpers.Text(fmt.Sprintf("devguard-scanner installed successfully:\n%s", string(out))), nil
 }
 
-func runSCA(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runSCA(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	extractSbomFlags(m, flags)
 	if v, ok := m["path"].(string); ok && v != "" {
 		flags["path"] = v
@@ -194,12 +199,12 @@ func runSCA(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult,
 	return runScanner(ctx, "sca", flags), nil
 }
 
-func runContainerScanning(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runContainerScanning(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	extractSbomFlags(m, flags)
 	for _, k := range []string{"image", "path"} {
 		if v, ok := m[k].(string); ok && v != "" {
@@ -212,43 +217,43 @@ func runContainerScanning(ctx context.Context, req *mcp.CallToolRequest) (*mcp.C
 	return runScanner(ctx, "container-scanning", flags), nil
 }
 
-func runSAST(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runSAST(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	if v, ok := m["path"].(string); ok && v != "" {
 		flags["path"] = v
 	}
 	return runScanner(ctx, "sast", flags), nil
 }
 
-func runSecretScanning(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runSecretScanning(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	if v, ok := m["path"].(string); ok && v != "" {
 		flags["path"] = v
 	}
 	return runScanner(ctx, "secret-scanning", flags), nil
 }
 
-func runIAC(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runIAC(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	if v, ok := m["path"].(string); ok && v != "" {
 		flags["path"] = v
 	}
 	return runScanner(ctx, "iac", flags), nil
 }
 
-func runSBOM(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runSBOM(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
@@ -257,12 +262,12 @@ func runSBOM(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult
 	if sbomFile == "" {
 		return helpers.Errorf("sbomFile is required"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	extractSbomFlags(m, flags)
 	return runScanner(ctx, "sbom", flags, sbomFile), nil
 }
 
-func runSARIF(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runSARIF(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
@@ -271,14 +276,14 @@ func runSARIF(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResul
 	if sarifFile == "" {
 		return helpers.Errorf("sarifFile is required"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	if v, ok := m["scannerID"].(string); ok && v != "" {
 		flags["scannerID"] = v
 	}
 	return runScanner(ctx, "sarif", flags, sarifFile), nil
 }
 
-func runVEX(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func runVEX(ctx context.Context, req *mcp.CallToolRequest, defaults Defaults, apiURL string) (*mcp.CallToolResult, error) {
 	m, err := parseArgs(req)
 	if err != nil {
 		return helpers.Errorf("invalid arguments"), nil
@@ -287,7 +292,7 @@ func runVEX(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult,
 	if vexFile == "" {
 		return helpers.Errorf("vexFile is required"), nil
 	}
-	flags := extractCommonFlags(m)
+	flags := extractCommonFlags(m, defaults, apiURL)
 	extractSbomFlags(m, flags)
 	return runScanner(ctx, "vex", flags, vexFile), nil
 }
