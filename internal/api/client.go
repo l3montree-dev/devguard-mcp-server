@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -106,4 +108,62 @@ func Post[T any](ctx context.Context, c Client, path string, body any) (*T, erro
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
 	return &result, nil
+}
+
+// GetAllPages fetches every page of a DevGuard paged list endpoint.
+// basePath may already contain query parameters (e.g. "?flat=true"); page and
+// pageSize are added/overridden. Stops when a page returns fewer than pageSize
+// items, or when len(all) >= total (when total > 0).
+func GetAllPages[T any](ctx context.Context, c Client, basePath string, pageSize int) ([]T, int64, error) {
+	if pageSize <= 0 {
+		pageSize = 100
+	}
+
+	var all []T
+	var total int64
+	for page := 1; ; page++ {
+		path, err := withPageParams(basePath, page, pageSize)
+		if err != nil {
+			return nil, 0, err
+		}
+		paged, err := Get[PagedResponse[T]](ctx, c, path)
+		if err != nil {
+			return nil, 0, fmt.Errorf("page %d: %w", page, err)
+		}
+		if page == 1 {
+			total = paged.Total
+		}
+		all = append(all, paged.Data...)
+
+		if len(paged.Data) == 0 {
+			break
+		}
+		if len(paged.Data) < pageSize {
+			break
+		}
+		if total > 0 && int64(len(all)) >= total {
+			break
+		}
+		// Safety valve against runaway APIs that ignore pagination.
+		if page > 10000 {
+			return nil, total, fmt.Errorf("pagination exceeded 10000 pages for %s", basePath)
+		}
+	}
+	return all, total, nil
+}
+
+func withPageParams(basePath string, page, pageSize int) (string, error) {
+	pathPart := basePath
+	rawQuery := ""
+	if i := strings.IndexByte(basePath, '?'); i >= 0 {
+		pathPart = basePath[:i]
+		rawQuery = basePath[i+1:]
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", fmt.Errorf("parse query: %w", err)
+	}
+	q.Set("page", fmt.Sprintf("%d", page))
+	q.Set("pageSize", fmt.Sprintf("%d", pageSize))
+	return pathPart + "?" + q.Encode(), nil
 }

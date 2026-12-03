@@ -202,14 +202,16 @@ func listDependencyVulns(client api.Client) registry.Handler {
 		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
 			return helpers.Errorf("invalid arguments"), nil
 		}
-		path := fmt.Sprintf("/organizations/%s/projects/%s/assets/%s/refs/%s/dependency-vulns?flat=true&pageSize=100",
+		path := fmt.Sprintf("/organizations/%s/projects/%s/assets/%s/refs/%s/dependency-vulns?flat=true",
 			args.Organization, args.Project, args.Asset, args.AssetVersion)
-		paged, err := api.Get[api.PagedResponse[api.DependencyVulnResponse]](ctx, client, path)
+		vulns, total, err := api.GetAllPages[api.DependencyVulnResponse](ctx, client, path, 100)
 		if err != nil {
 			return helpers.Errorf("Error fetching dependency vulnerabilities: %v", err), nil
 		}
 		return helpers.JSON(map[string]any{
-			"vulnerabilities": paged.Data,
+			"vulnerabilities": vulns,
+			"total":           total,
+			"returned":        len(vulns),
 			"next_step":       `Should I get details and analyze the vulnerabilities one by one? If yes, please provide the path to the source code (or a repository URL).`,
 		}), nil
 	}
@@ -228,12 +230,14 @@ func listFirstPartyVulns(client api.Client) registry.Handler {
 		}
 		path := fmt.Sprintf("/organizations/%s/projects/%s/assets/%s/refs/%s/first-party-vulns",
 			args.Organization, args.Project, args.Asset, args.AssetVersion)
-		paged, err := api.Get[api.PagedResponse[api.FirstPartyVulnResponse]](ctx, client, path)
+		vulns, total, err := api.GetAllPages[api.FirstPartyVulnResponse](ctx, client, path, 100)
 		if err != nil {
 			return helpers.Errorf("Error fetching first-party vulnerabilities: %v", err), nil
 		}
 		return helpers.JSON(map[string]any{
-			"vulnerabilities": paged.Data,
+			"vulnerabilities": vulns,
+			"total":           total,
+			"returned":        len(vulns),
 		}), nil
 	}
 }
